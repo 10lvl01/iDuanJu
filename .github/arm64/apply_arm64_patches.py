@@ -121,6 +121,14 @@ new_windows = '''        "windows" => {
 
 src = replace_once(src, old_windows, new_windows, "Windows asset selection")
 
+# Upstream updater tests feed x64-only fixtures into the same selector. On an
+# ARM64 compile those fixtures must carry the architecture the runtime now
+# requires; this also adds coverage for the ARM64 selection path above.
+tests_start = src.find("#[cfg(test)]\nmod tests {")
+if tests_start < 0:
+    raise SystemExit("[arm64-patch] updater tests module not found")
+src = src[:tests_start] + src[tests_start:].replace("-windows-x64", "-windows-arm64")
+
 src = marker + "\n" + src
 
 UPDATER.write_text(src, encoding="utf-8", newline="\n")
