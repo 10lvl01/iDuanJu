@@ -20,6 +20,7 @@ add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 # code below is kept as-is for x64 builds where the variable is not set.
 if(DEFINED ENV{MEDIA_KIT_ARM64_DEPS} AND NOT "$ENV{MEDIA_KIT_ARM64_DEPS}" STREQUAL "")
   set(_ARM64_DEPS "$ENV{MEDIA_KIT_ARM64_DEPS}")
+  file(TO_CMAKE_PATH "${_ARM64_DEPS}" _ARM64_DEPS)
   set(_ARM64_REQUIRED
     "${_ARM64_DEPS}/mpv/libmpv-2.dll"
     "${_ARM64_DEPS}/mpv/libmpv.dll.a"

@@ -26,7 +26,10 @@ if ([string]::IsNullOrWhiteSpace($DepsDir)) {
   throw "Pass -DepsDir or set MEDIA_KIT_ARM64_DEPS (run prepare_windows_arm64_deps.ps1 first)."
 }
 $DepsDir = (Resolve-Path -LiteralPath $DepsDir).Path
-$env:MEDIA_KIT_ARM64_DEPS = $DepsDir
+# CMake writes bundled-library paths into cmake_install.cmake; forward slashes
+# are required there because Windows backslashes become invalid escape sequences
+# (for example \a in an extracted "...\a\_temp\..." RUNNER_TEMP path).
+$env:MEDIA_KIT_ARM64_DEPS = $DepsDir.Replace("\", "/")
 foreach ($Rel in @("mpv\libmpv-2.dll", "mpv\libmpv.dll.a", "ANGLE\include\EGL\egl.h", "ANGLE\out\Release\libEGL.dll.lib", "ANGLE\out\Release\libGLESv2.dll.lib")) {
   if (-not (Test-Path -LiteralPath (Join-Path $DepsDir $Rel) -PathType Leaf)) {
     throw "Missing Windows ARM64 dependency: $Rel in $DepsDir"

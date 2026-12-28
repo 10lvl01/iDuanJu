@@ -19,8 +19,9 @@ set(PLUGIN_NAME "media_kit_video_plugin")
 # staged outside the build tree. The x64 layout remains unchanged when the
 # environment variable is not set.
 if(DEFINED ENV{MEDIA_KIT_ARM64_DEPS} AND NOT "$ENV{MEDIA_KIT_ARM64_DEPS}" STREQUAL "")
-  set(LIBMPV_SRC "$ENV{MEDIA_KIT_ARM64_DEPS}/mpv")
-  set(ANGLE_SRC "$ENV{MEDIA_KIT_ARM64_DEPS}/ANGLE")
+  file(TO_CMAKE_PATH "$ENV{MEDIA_KIT_ARM64_DEPS}" _MEDIA_KIT_ARM64_DEPS)
+  set(LIBMPV_SRC "${_MEDIA_KIT_ARM64_DEPS}/mpv")
+  set(ANGLE_SRC "${_MEDIA_KIT_ARM64_DEPS}/ANGLE")
   set(MEDIA_KIT_ANGLE_LIB_DIR "${ANGLE_SRC}/out/Release")
 else()
   set(LIBMPV_SRC "${CMAKE_BINARY_DIR}/libmpv")
