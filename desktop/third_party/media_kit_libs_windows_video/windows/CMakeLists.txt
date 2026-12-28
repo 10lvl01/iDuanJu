@@ -23,7 +23,7 @@ if(DEFINED ENV{MEDIA_KIT_ARM64_DEPS} AND NOT "$ENV{MEDIA_KIT_ARM64_DEPS}" STREQU
   set(_ARM64_REQUIRED
     "${_ARM64_DEPS}/mpv/libmpv-2.dll"
     "${_ARM64_DEPS}/mpv/libmpv.dll.a"
-    "${_ARM64_DEPS}/mpv/include/mpv/client.h"
+    "${_ARM64_DEPS}/mpv/include/client.h"
     "${_ARM64_DEPS}/ANGLE/include/EGL/egl.h"
     "${_ARM64_DEPS}/ANGLE/include/GLES2/gl2.h"
     "${_ARM64_DEPS}/ANGLE/out/Release/libEGL.dll"

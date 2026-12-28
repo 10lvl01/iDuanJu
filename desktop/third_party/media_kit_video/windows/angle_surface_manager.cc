@@ -250,17 +250,24 @@ bool ANGLESurfaceManager::CreateEGLDisplay() {
                                             EGL_DEFAULT_DISPLAY,
                                             kD3D11_9_3DisplayAttributes);
         if (eglInitialize(display_, 0, 0) == EGL_FALSE) {
+#ifdef EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE
+          // Legacy x64 ANGLE builds provide a D3D9 fallback. The pinned ARM64
+          // ANGLE build is D3D11-only, so its header intentionally omits this
+          // enum; continue directly to the D3D11 WARP fallback.
           display_ = eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE,
                                               EGL_DEFAULT_DISPLAY,
                                               kD3D9DisplayAttributes);
           if (eglInitialize(display_, 0, 0) == EGL_FALSE) {
+#endif
             display_ = eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE,
                                                 EGL_DEFAULT_DISPLAY,
                                                 kWrapDisplayAttributes);
             if (eglInitialize(display_, 0, 0) == EGL_FALSE) {
               FAIL("eglGetPlatformDisplayEXT");
             }
+#ifdef EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE
           }
+#endif
         }
       }
     } else {

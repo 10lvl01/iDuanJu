@@ -1,4 +1,4 @@
-﻿param(
+param(
   [Parameter(Mandatory = $true)][string]$Destination
 )
 
@@ -76,10 +76,24 @@ New-Item -ItemType Directory -Force -Path $MpvDir | Out-Null
 & $SevenZip x -y "-o$MpvDir" $MpvArchive | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "7-Zip failed to extract libmpv ($LASTEXITCODE)" }
 
+# Match the flat include/ layout produced by upstream media_kit's extraction:
+# the package archive ships headers under include/mpv, while the plugin code
+# includes <client.h>, <render.h> and <render_gl.h> directly.
+$MpvIncludeDir = Join-Path $MpvDir "include"
+$MpvNestedInclude = Join-Path $MpvIncludeDir "mpv"
+if (Test-Path -LiteralPath $MpvNestedInclude -PathType Container) {
+  $MpvHeaderStage = Join-Path $MpvDir "_headers_stage"
+  if (Test-Path -LiteralPath $MpvHeaderStage) { Remove-Item -LiteralPath $MpvHeaderStage -Recurse -Force }
+  Move-Item -LiteralPath $MpvNestedInclude -Destination $MpvHeaderStage
+  Remove-Item -LiteralPath $MpvIncludeDir -Recurse -Force
+  Move-Item -LiteralPath $MpvHeaderStage -Destination $MpvIncludeDir
+}
+
 $Required = @(
   "mpv\libmpv-2.dll",
   "mpv\libmpv.dll.a",
-  "mpv\include\mpv\client.h",
+  "mpv\include\client.h",
+  "mpv\include\render_gl.h",
   "ANGLE\include\EGL\egl.h",
   "ANGLE\include\GLES2\gl2.h",
   "ANGLE\out\Release\libEGL.dll",
