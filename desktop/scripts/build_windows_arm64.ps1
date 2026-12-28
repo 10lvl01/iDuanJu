@@ -73,8 +73,42 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "flutter config failed" }
   & flutter pub get
   if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed" }
-  & flutter build windows --release
-  if ($LASTEXITCODE -ne 0) { throw "flutter build windows --release failed" }
+  $FlutterBuildLog = Join-Path ([System.IO.Path]::GetTempPath()) "iduanju-flutter-arm64-build.log"
+  & flutter build windows --release -v *> $FlutterBuildLog
+  $FlutterExit = $LASTEXITCODE
+  if ($FlutterExit -ne 0) {
+    Write-Host "==> flutter build windows --release failed; verbose log tail:"
+    Get-Content -LiteralPath $FlutterBuildLog -Tail 160 | ForEach-Object { Write-Host $_ }
+
+    # MSBuild's INSTALL.vcxproj reports only MSB3073; run the generated
+    # cmake_install.cmake directly to surface the underlying file error.
+    $InstallDir = Join-Path $Root "build\windows\arm64"
+    $InstallScript = Join-Path $InstallDir "cmake_install.cmake"
+    if (Test-Path -LiteralPath $InstallScript -PathType Leaf) {
+      $CmakePath = ""
+      $VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+      if (Test-Path -LiteralPath $VsWhere -PathType Leaf) {
+        $VsRoot = & $VsWhere -latest -products * -property installationPath | Select-Object -First 1
+        if ($VsRoot) {
+          $Candidate = Join-Path $VsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+          if (Test-Path -LiteralPath $Candidate -PathType Leaf) { $CmakePath = $Candidate }
+        }
+      }
+      if (-not $CmakePath) {
+        $CmakeCmd = Get-Command cmake.exe -ErrorAction SilentlyContinue
+        if ($CmakeCmd) { $CmakePath = $CmakeCmd.Source }
+      }
+      if ($CmakePath) {
+        Write-Host "==> Direct cmake_install.cmake diagnostic:"
+        Push-Location $InstallDir
+        try {
+          & $CmakePath -DBUILD_TYPE=Release -P $InstallScript 2>&1 | ForEach-Object { Write-Host $_ }
+          Write-Host "==> Direct cmake_install.cmake exit code: $LASTEXITCODE"
+        } finally { Pop-Location }
+      }
+    }
+    throw "flutter build windows --release failed (exit $FlutterExit); verbose log: $FlutterBuildLog"
+  }
 } finally { Pop-Location }
 
 $ReleaseDir = Join-Path $Root "build\windows\arm64\runner\Release"
