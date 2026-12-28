@@ -6,3 +6,5 @@
 - 正式构建在 GitHub `windows-11-arm`；编辑机 x64 只做源码/脚本检查，不能把 ARM64 包说成已做 W737 真机验证。
 - 构建脚本 `.ps1` 必须 UTF-8 with BOM；`.iss` 也保留 UTF-8 BOM 以正确读取中文。
 - 发布资产必须包含 `SHA256SUMS-windows-arm64.txt`，发布说明写明上游提交与 GPL-3.0 / 禁止付费分发。
+- 发布新的 fork 修复前递增 `.github/arm64/fork-revision`；它同时决定 Release 标签的四段版本与客户端应用内更新比较，不递增则同修订客户端不会收到提示。
+- Windows ARM64 保留 Skia 回退：`apply_arm64_patches.py` 在 `desktop/windows/runner/main.cpp` 写入 `ImpellerSwitch::Disabled`，工作流在编译前断言存在，删除该断言或补丁前须先有 W737 真机回归通过。
