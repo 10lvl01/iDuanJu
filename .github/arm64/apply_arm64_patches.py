@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 UPDATER = ROOT / "desktop" / "rust" / "src" / "updater.rs"
+WINDOWS_CMAKE = ROOT / "desktop" / "windows" / "CMakeLists.txt"
 
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:
@@ -133,3 +134,24 @@ src = marker + "\n" + src
 
 UPDATER.write_text(src, encoding="utf-8", newline="\n")
 print("[arm64-patch] patched", UPDATER.relative_to(ROOT))
+
+# VS 18 on Windows ARM64 can make InstallRequiredSystemLibraries copy an x64
+# vcruntime140_1.dll. Skip that collector here; build_windows_arm64.ps1 stages
+# the matching ARM64 CRT DLLs from the Visual Studio redist directory and
+# validates every PE file before packaging.
+cmake = WINDOWS_CMAKE.read_text(encoding="utf-8")
+old_runtime = '''if(MSVC)
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+  set(CMAKE_INSTALL_DEBUG_LIBRARIES FALSE)
+  include(InstallRequiredSystemLibraries)
+  install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    CONFIGURATIONS Profile;Release
+    COMPONENT Runtime)
+endif()'''
+new_runtime = '''# Fork-local (Windows ARM64): runtime DLLs are staged by the build script
+# from Visual Studio's ARM64 redistributable and verified as PE ARM64.
+# Do not let InstallRequiredSystemLibraries select them on the ARM64 runner.'''
+cmake = replace_once(cmake, old_runtime, new_runtime, "CMake runtime library collector")
+WINDOWS_CMAKE.write_text(cmake, encoding="utf-8", newline="\n")
+print("[arm64-patch] patched", WINDOWS_CMAKE.relative_to(ROOT))

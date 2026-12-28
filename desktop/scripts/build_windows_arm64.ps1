@@ -146,6 +146,37 @@ function Assert-ElfMachine([string]$Path, [int]$Expected) {
   if ($machine -ne $Expected) { throw "Wrong ELF machine in $Path (0x$($machine.ToString("X4")), expected 0x$($Expected.ToString("X4")))" }
 }
 
+Write-Host "==> Staging verified ARM64 MSVC runtime DLLs from Visual Studio"
+$VsRoots = @()
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path -LiteralPath $VsWhere -PathType Leaf) {
+  $VsRoots += @(& $VsWhere -all -products * -property installationPath 2>$null | Where-Object { $_ })
+}
+$VsInstallRoot = Join-Path $env:ProgramFiles "Microsoft Visual Studio"
+if (Test-Path -LiteralPath $VsInstallRoot -PathType Container) {
+  foreach ($YearDir in Get-ChildItem -LiteralPath $VsInstallRoot -Directory -ErrorAction SilentlyContinue) {
+    foreach ($EditionDir in Get-ChildItem -LiteralPath $YearDir.FullName -Directory -ErrorAction SilentlyContinue) {
+      if (Test-Path -LiteralPath (Join-Path $EditionDir.FullName "VC\Redist") -PathType Container) { $VsRoots += $EditionDir.FullName }
+    }
+  }
+}
+$RedistRoots = @($VsRoots | Select-Object -Unique | ForEach-Object { Join-Path $_ "VC\Redist\MSVC" } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+if ($RedistRoots.Count -eq 0) { throw "Visual Studio VC Redist directory not found; cannot stage ARM64 MSVC runtime DLLs" }
+foreach ($RuntimeName in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+  $RuntimeSource = $null
+  foreach ($RedistRoot in $RedistRoots) {
+    $Candidates = Get-ChildItem -LiteralPath $RedistRoot -Recurse -File -Filter $RuntimeName -ErrorAction SilentlyContinue |
+      Where-Object { $_.Directory.Parent -and $_.Directory.Parent.Name -eq "arm64" }
+    foreach ($Candidate in $Candidates) {
+      if ((Get-PeMachine $Candidate.FullName) -eq 0xAA64) { $RuntimeSource = $Candidate.FullName; break }
+    }
+    if ($RuntimeSource) { break }
+  }
+  if (-not $RuntimeSource) { throw "No ARM64 $RuntimeName found under Visual Studio VC Redist" }
+  Copy-Item -LiteralPath $RuntimeSource -Destination (Join-Path $ReleaseDir $RuntimeName) -Force
+  Write-Host "    $RuntimeName <- $RuntimeSource"
+}
+
 Write-Host "==> [3/5] Staging Rust core and validating native architectures"
 Copy-Item -LiteralPath $DllSrc -Destination (Join-Path $ReleaseDir "idj_core.dll") -Force
 $RequiredFiles = @(
