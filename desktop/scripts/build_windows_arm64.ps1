@@ -160,21 +160,60 @@ if (Test-Path -LiteralPath $VsInstallRoot -PathType Container) {
     }
   }
 }
-$RedistRoots = @($VsRoots | Select-Object -Unique | ForEach-Object { Join-Path $_ "VC\Redist\MSVC" } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
-if ($RedistRoots.Count -eq 0) { throw "Visual Studio VC Redist directory not found; cannot stage ARM64 MSVC runtime DLLs" }
-foreach ($RuntimeName in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
-  $RuntimeSource = $null
-  foreach ($RedistRoot in $RedistRoots) {
-    $Candidates = Get-ChildItem -LiteralPath $RedistRoot -Recurse -File -Filter $RuntimeName -ErrorAction SilentlyContinue |
-      Where-Object { $_.Directory.Parent -and $_.Directory.Parent.Name -eq "arm64" }
-    foreach ($Candidate in $Candidates) {
-      if ((Get-PeMachine $Candidate.FullName) -eq 0xAA64) { $RuntimeSource = $Candidate.FullName; break }
+$RuntimeNames = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+$CrtSourceDir = $null
+foreach ($VsRoot in ($VsRoots | Select-Object -Unique)) {
+  $Pattern = Join-Path $VsRoot "VC\Redist\MSVC\*\arm64\Microsoft.VC*.CRT"
+  $CrtDir = Get-ChildItem -Path $Pattern -Directory -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+  if ($CrtDir) {
+    $AllValid = $true
+    foreach ($RuntimeName in $RuntimeNames) {
+      $Candidate = Join-Path $CrtDir.FullName $RuntimeName
+      if (-not (Test-Path -LiteralPath $Candidate -PathType Leaf) -or (Get-PeMachine $Candidate) -ne 0xAA64) { $AllValid = $false; break }
     }
-    if ($RuntimeSource) { break }
+    if ($AllValid) { $CrtSourceDir = $CrtDir.FullName; break }
   }
-  if (-not $RuntimeSource) { throw "No ARM64 $RuntimeName found under Visual Studio VC Redist" }
+}
+
+if (-not $CrtSourceDir) {
+  # windows-11-arm currently ships VS 18 without a complete ARM64 CRT redist
+  # directory. Install the official ARM64 runtime (same approach as other
+  # Flutter/Rust ARM projects) and package the native DLLs from System32.
+  Write-Host "==> No complete ARM64 CRT under Visual Studio; installing official vc_redist.arm64.exe"
+  $RedistPath = Join-Path $env:RUNNER_TEMP "vc_redist.arm64.exe"
+  $RedistDownloaded = $false
+  foreach ($Url in @("https://aka.ms/vs/18/release/vc_redist.arm64.exe", "https://aka.ms/vs/17/release/vc_redist.arm64.exe")) {
+    Remove-Item -LiteralPath $RedistPath -Force -ErrorAction SilentlyContinue
+    & curl.exe -L --fail --retry 3 --silent --show-error -o $RedistPath $Url
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $RedistPath -PathType Leaf)) { $RedistDownloaded = $true; break }
+  }
+  if (-not $RedistDownloaded) { throw "Could not download the official ARM64 VC redistributable" }
+
+  $ToolsetVersion = $null
+  foreach ($VsRoot in ($VsRoots | Select-Object -Unique)) {
+    $ToolsetDir = Join-Path $VsRoot "VC\Tools\MSVC"
+    if (Test-Path -LiteralPath $ToolsetDir -PathType Container) {
+      foreach ($Toolset in Get-ChildItem -LiteralPath $ToolsetDir -Directory -ErrorAction SilentlyContinue) {
+        try { $Parsed = [version]$Toolset.Name } catch { continue }
+        if (-not $ToolsetVersion -or $Parsed -gt $ToolsetVersion) { $ToolsetVersion = $Parsed }
+      }
+    }
+  }
+  if ($ToolsetVersion) {
+    $RedistVersion = [version]((Get-Item -LiteralPath $RedistPath).VersionInfo.FileVersion)
+    if ($RedistVersion -lt $ToolsetVersion) { throw "Downloaded ARM64 VC redistributable $RedistVersion is older than MSVC toolset $ToolsetVersion" }
+  }
+  $Proc = Start-Process -FilePath $RedistPath -ArgumentList @("/install", "/quiet", "/norestart") -Wait -PassThru
+  if ($Proc.ExitCode -ne 0) { throw "vc_redist.arm64.exe failed with exit code $($Proc.ExitCode)" }
+  $CrtSourceDir = Join-Path $env:SystemRoot "System32"
+}
+
+Write-Host "==> Staging ARM64 CRT from $CrtSourceDir"
+foreach ($RuntimeName in $RuntimeNames) {
+  $RuntimeSource = Join-Path $CrtSourceDir $RuntimeName
+  if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Leaf)) { throw "Missing runtime DLL: $RuntimeSource" }
+  if ((Get-PeMachine $RuntimeSource) -ne 0xAA64) { throw "Runtime DLL is not ARM64: $RuntimeSource" }
   Copy-Item -LiteralPath $RuntimeSource -Destination (Join-Path $ReleaseDir $RuntimeName) -Force
-  Write-Host "    $RuntimeName <- $RuntimeSource"
 }
 
 Write-Host "==> [3/5] Staging Rust core and validating native architectures"
