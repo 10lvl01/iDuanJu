@@ -160,7 +160,10 @@ if (Test-Path -LiteralPath $VsInstallRoot -PathType Container) {
     }
   }
 }
-$RuntimeNames = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+# ARM64's VC redist does not ship a native vcruntime140_1.dll; the file in the
+# arm64 redist directory is x64 and is not loaded by native ARM64 processes.
+# Only the two native runtime DLLs belong in the ARM64 bundle.
+$RuntimeNames = @("msvcp140.dll", "vcruntime140.dll")
 $CrtSourceDir = $null
 foreach ($VsRoot in ($VsRoots | Select-Object -Unique)) {
   $Pattern = Join-Path $VsRoot "VC\Redist\MSVC\*\arm64\Microsoft.VC*.CRT"
@@ -221,7 +224,7 @@ Copy-Item -LiteralPath $DllSrc -Destination (Join-Path $ReleaseDir "idj_core.dll
 $RequiredFiles = @(
   "iduanju_desktop.exe", "idj_core.dll", "flutter_windows.dll", "libmpv-2.dll",
   "libEGL.dll", "libGLESv2.dll", "d3dcompiler_47.dll",
-  "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+  "msvcp140.dll", "vcruntime140.dll",
   "data\icudtl.dat", "data\app.so", "data\flutter_assets\AssetManifest.bin"
 )
 foreach ($Rel in $RequiredFiles) {
