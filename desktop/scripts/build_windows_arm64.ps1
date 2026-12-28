@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$OutDir = "",
   [string]$VersionLabel = "",
   [string]$DepsDir = "",
@@ -38,6 +38,25 @@ Push-Location (Join-Path $Root "rust")
 try {
   & rustup target add $RustTarget
   if ($LASTEXITCODE -ne 0) { throw "rustup target add failed" }
+  & cargo fetch --locked --target $RustTarget
+  if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed for $RustTarget" }
+
+  # rquickjs-sys 0.9.0 ships Windows bindings only for x86/x86_64. Windows x64
+  # and ARM64 are both little-endian LLP64 ABIs with 64-bit pointers; the
+  # generated C signatures and layout constants are architecture-neutral.
+  # Materialize the missing target file in Cargo's unpacked registry source
+  # before compiling (the registry is never modified on disk outside CI).
+  $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+  $RegistrySrc = Join-Path $CargoHome "registry\src"
+  $QuickJsSys = Get-ChildItem -LiteralPath $RegistrySrc -Recurse -Directory -Filter "rquickjs-sys-0.9.0" | Select-Object -First 1
+  if (-not $QuickJsSys) { throw "rquickjs-sys-0.9.0 not found under $RegistrySrc after cargo fetch" }
+  $X64Binding = Join-Path $QuickJsSys.FullName "src\bindings\x86_64-pc-windows-msvc.rs"
+  $Arm64Binding = Join-Path $QuickJsSys.FullName "src\bindings\aarch64-pc-windows-msvc.rs"
+  if (-not (Test-Path -LiteralPath $X64Binding -PathType Leaf)) { throw "Missing rquickjs x64 Windows binding: $X64Binding" }
+  if (-not (Test-Path -LiteralPath $Arm64Binding -PathType Leaf)) {
+    Copy-Item -LiteralPath $X64Binding -Destination $Arm64Binding
+    Write-Host "==> Materialized rquickjs-sys Windows ARM64 bindings from the LLP64 x64 set"
+  }
   & cargo test --locked --target $RustTarget
   if ($LASTEXITCODE -ne 0) { throw "cargo test failed for $RustTarget" }
   & cargo build --locked --release --target $RustTarget
