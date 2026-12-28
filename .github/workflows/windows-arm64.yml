@@ -62,11 +62,19 @@ jobs:
             echo "Fork main already contains upstream main."
           fi
           HEAD_SHA="$(git rev-parse HEAD)"
-          VERSION="$(sed -nE 's/^version:[[:space:]]*([0-9]+(\.[0-9]+)+).*/\1/p' desktop/pubspec.yaml | head -n1)"
-          if [ -z "$VERSION" ]; then
+          BASE_VERSION="$(sed -nE 's/^version:[[:space:]]*([0-9]+(\.[0-9]+)+).*/\1/p' desktop/pubspec.yaml | head -n1)"
+          if [ -z "$BASE_VERSION" ]; then
             echo "::error::Could not read desktop/pubspec.yaml version"
             exit 1
           fi
+          FORK_REVISION="$(tr -d '[:space:]' < .github/arm64/fork-revision)"
+          if ! [[ "$FORK_REVISION" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid .github/arm64/fork-revision: $FORK_REVISION"
+            exit 1
+          fi
+          # Fork fixes increment fork-revision, giving a new tag even when
+          # upstream main (and its pubspec version) has not changed.
+          VERSION="${BASE_VERSION}.${FORK_REVISION}"
           TAG="v${VERSION}-arm64.${UPSTREAM_SHA:0:7}"
           if gh release view "$TAG" --repo "$FORK_REPO" >/dev/null 2>&1; then
             SHOULD_BUILD=false
@@ -145,6 +153,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           architecture: x64
           cache: true
 
@@ -160,6 +169,14 @@ jobs:
       - name: Apply fork-local Windows ARM64 runtime patches
         shell: pwsh
         run: python .github/arm64/apply_arm64_patches.py
+
+      - name: Verify Windows ARM64 renderer fallback is enabled
+        shell: pwsh
+        run: |
+          $main = Get-Content -LiteralPath 'desktop/windows/runner/main.cpp' -Raw
+          if ($main -notmatch 'project\.set_impeller_switch\(flutter::ImpellerSwitch::Disabled\);') {
+            throw 'runner main.cpp is missing the Impeller disable switch required for Windows ARM64'
+          }
 
       - name: Download and verify pinned Windows ARM64 media dependencies
         shell: pwsh
@@ -178,7 +195,7 @@ jobs:
       - name: Build, validate and package Windows ARM64
         shell: pwsh
         run: |
-          .\desktop\scripts\build_windows_arm64.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows-arm64" -DepsDir "$env:RUNNER_TEMP\iduanju-win-arm64-deps"
+          .\desktop\scripts\build_windows_arm64.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows-arm64" -DepsDir "$env:RUNNER_TEMP\iduanju-win-arm64-deps" -VersionLabel "${{ needs.sync.outputs.version }}"
 
       - name: List release assets
         shell: pwsh
@@ -211,6 +228,9 @@ jobs:
           NOTES="$RUNNER_TEMP/arm64-release-notes.md"
           {
             echo "## i短剧 ${VERSION} · Windows on ARM64"
+            echo
+            echo "> 本版为 Windows ARM64 fork 修订 **${VERSION}**：修复首版在部分 Windows on ARM 显卡上出现的控件图标/进度条等绘制错乱。"
+            echo "> 渲染器已回退到 Flutter 官方支持的 Skia 路径；只影响本 fork 的 ARM64 构建，不修改上游源码仓库。"
             echo
             echo "- 上游主线提交：[\`${UPSTREAM_SHA:0:7}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) — ${SUBJECT}"
             echo "- fork 同步后构建提交：[\`${BUILD_SHA:0:7}\`](https://github.com/${FORK_REPO}/commit/${BUILD_SHA})"
