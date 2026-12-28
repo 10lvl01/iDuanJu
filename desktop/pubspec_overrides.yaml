@@ -1,0 +1,8 @@
+# Fork-local overrides for Windows ARM64 media playback.
+# These path packages keep the upstream pubspec/lock untouched; the contents
+# are the exact pub.dev releases with only windows/CMakeLists.txt adapted.
+dependency_overrides:
+  media_kit_libs_windows_video:
+    path: third_party/media_kit_libs_windows_video
+  media_kit_video:
+    path: third_party/media_kit_video

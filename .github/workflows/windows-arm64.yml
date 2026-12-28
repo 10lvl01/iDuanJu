@@ -1,0 +1,243 @@
+name: Windows ARM64 build and release
+
+on:
+  schedule:
+    # Hourly; GitHub may delay scheduled jobs during busy periods.
+    - cron: "17 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: iduanju-windows-arm64-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: my-name-is-alan/iDuanJu
+  FORK_REPO: 10lvl01/iDuanJu
+
+jobs:
+  sync:
+    name: Sync upstream main and plan release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.sync.outputs.sha }}
+      upstream_sha: ${{ steps.sync.outputs.upstream_sha }}
+      version: ${{ steps.sync.outputs.version }}
+      tag: ${{ steps.sync.outputs.tag }}
+      should_build: ${{ steps.sync.outputs.should_build }}
+    steps:
+      - name: Checkout fork main with full history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ github.token }}
+          persist-credentials: true
+
+      - name: Merge upstream main into fork and decide whether to publish
+        id: sync
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch --no-tags upstream main
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+          echo "Upstream main: $UPSTREAM_SHA"
+          echo "Fork main before sync: $(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+            echo "Upstream has new commits; merging into fork main..."
+            git merge --no-edit -m "chore: sync upstream main (${UPSTREAM_SHA:0:7})" "$UPSTREAM_SHA"
+            git push origin HEAD:main
+          else
+            echo "Fork main already contains upstream main."
+          fi
+          HEAD_SHA="$(git rev-parse HEAD)"
+          VERSION="$(sed -nE 's/^version:[[:space:]]*([0-9]+(\.[0-9]+)+).*/\1/p' desktop/pubspec.yaml | head -n1)"
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not read desktop/pubspec.yaml version"
+            exit 1
+          fi
+          TAG="v${VERSION}-arm64.${UPSTREAM_SHA:0:7}"
+          if gh release view "$TAG" --repo "$FORK_REPO" >/dev/null 2>&1; then
+            SHOULD_BUILD=false
+            echo "Release $TAG already exists; skipping build."
+          else
+            SHOULD_BUILD=true
+            echo "Release $TAG is new; ARM64 build will run."
+          fi
+          {
+            echo "sha=$HEAD_SHA"
+            echo "upstream_sha=$UPSTREAM_SHA"
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "should_build=$SHOULD_BUILD"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and release Windows ARM64
+    needs: sync
+    if: ${{ !cancelled() && (needs.sync.result == 'skipped' || (needs.sync.result == 'success' && needs.sync.outputs.should_build == 'true')) }}
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout build commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.sha || github.sha }}
+          fetch-depth: 1
+          token: ${{ github.token }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust (native ARM64 MSVC target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache Rust build artefacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+
+      - name: Provide unzip for Flutter SDK extraction (Git Bash)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then exit 0; fi
+          shim="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$shim"
+          cat > "$shim/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          archive=""
+          dest="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2 ;;
+              -*) shift ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+            "/c/Program Files/7-Zip/7z.exe" x -y "-o${dest}" "${archive}" >/dev/null
+          else
+            tar xf "${archive}" -C "${dest}"
+          fi
+          SH
+          chmod +x "$shim/unzip"
+          echo "$RUNNER_TEMP\\unzip-shim" >> "$GITHUB_PATH"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+
+      - name: Show toolchain versions
+        id: toolchain
+        shell: pwsh
+        run: |
+          $fv = (& flutter --version | Select-Object -First 1)
+          Write-Host $fv
+          & rustc --version
+          "flutter=$fv" >> $env:GITHUB_OUTPUT
+
+      - name: Apply fork-local Windows ARM64 runtime patches
+        shell: pwsh
+        run: python .github/arm64/apply_arm64_patches.py
+
+      - name: Download and verify pinned Windows ARM64 media dependencies
+        shell: pwsh
+        run: |
+          .\desktop\scripts\prepare_windows_arm64_deps.ps1 -Destination "$env:RUNNER_TEMP\iduanju-win-arm64-deps"
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          $default = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not $iscc -and -not (Test-Path -LiteralPath $default -PathType Leaf)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build, validate and package Windows ARM64
+        shell: pwsh
+        run: |
+          .\desktop\scripts\build_windows_arm64.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows-arm64" -DepsDir "$env:RUNNER_TEMP\iduanju-win-arm64-deps"
+
+      - name: List release assets
+        shell: pwsh
+        run: |
+          Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\dist-windows-arm64" | Select-Object Name, Length | Format-Table -AutoSize
+          Get-Content -LiteralPath "$env:RUNNER_TEMP\dist-windows-arm64\SHA256SUMS-windows-arm64.txt"
+
+      - name: Upload workflow artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iDuanJu-windows-arm64
+          path: ${{ runner.temp }}/dist-windows-arm64/*
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release for the new upstream main revision
+        if: github.ref == 'refs/heads/main' && needs.sync.outputs.should_build == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.sync.outputs.tag }}
+          VERSION: ${{ needs.sync.outputs.version }}
+          BUILD_SHA: ${{ needs.sync.outputs.sha }}
+          UPSTREAM_SHA: ${{ needs.sync.outputs.upstream_sha }}
+          FLUTTER_VERSION: ${{ steps.toolchain.outputs.flutter }}
+        run: |
+          set -euo pipefail
+          DIST="$RUNNER_TEMP/dist-windows-arm64"
+          SUBJECT="$(gh api "repos/${UPSTREAM_REPO}/commits/${UPSTREAM_SHA}" --jq '.commit.message | split("\n")[0]')"
+          NOTES="$RUNNER_TEMP/arm64-release-notes.md"
+          {
+            echo "## i短剧 ${VERSION} · Windows on ARM64"
+            echo
+            echo "- 上游主线提交：[\`${UPSTREAM_SHA:0:7}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) — ${SUBJECT}"
+            echo "- fork 同步后构建提交：[\`${BUILD_SHA:0:7}\`](https://github.com/${FORK_REPO}/commit/${BUILD_SHA})"
+            echo "- 自动构建记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- 工具链：${FLUTTER_VERSION}；Rust \`aarch64-pc-windows-msvc\`"
+            echo
+            echo "### 下载"
+            echo
+            echo "仅适用于 **Windows 11 ARM64**。推荐下载 \`*-windows-arm64-setup.exe\`；也可使用 \`*-windows-arm64.zip\` 便携版。"
+            echo "上游发布页的 x64/APK/IPA 资产不在本 fork 发布范围内。"
+            echo
+            echo "### 校验"
+            echo
+            echo "以下 SHA-256 与附件 \`SHA256SUMS-windows-arm64.txt\` 一致："
+            echo '```'
+            cat "$DIST/SHA256SUMS-windows-arm64.txt"
+            echo '```'
+            echo
+            echo "### 来源与许可"
+            echo
+            echo "源码来自 [${UPSTREAM_REPO}](https://github.com/${UPSTREAM_REPO}) 的 \`main\`，遵循 GPL-3.0，免费开源、禁止付费分发。"
+            echo "本发布只叠加 Windows ARM64 构建脚本、播放库适配与更新源适配；完整源码见本 fork 对应提交。"
+          } > "$NOTES"
+          gh release create "$TAG" \
+            --repo "$FORK_REPO" \
+            --target "$BUILD_SHA" \
+            --title "i短剧 ${VERSION} Windows ARM64 (${UPSTREAM_SHA:0:7})" \
+            --notes-file "$NOTES" \
+            --latest \
+            "$DIST"/*.zip "$DIST"/*-setup.exe "$DIST"/SHA256SUMS-windows-arm64.txt
